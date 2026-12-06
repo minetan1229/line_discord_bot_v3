@@ -1,0 +1,32 @@
+{
+  "name": "line_discord_bot_v3",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run --passWithNoTests",
+    "start": "node dist/index.js",
+    "dev": "tsx src/index.ts"
+  },
+  "dependencies": {
+    "@evex-dev/linejs": "^3.6.13",
+    "better-sqlite3": "latest",
+    "discord.js": "^14.0.0",
+    "dotenv": "latest",
+    "qrcode": "latest",
+    "undici": "latest"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "latest",
+    "@types/node": "^22.0.0",
+    "@types/qrcode": "latest",
+    "tsx": "latest",
+    "typescript": "^5.0.0",
+    "vitest": "latest"
+  }
+}

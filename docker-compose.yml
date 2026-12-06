@@ -1,0 +1,16 @@
+services:
+  bot:
+    build: .
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      DATA_DIR: /app/data
+      DB_PATH: /app/data/bot.sqlite
+      BACKUP_DIR: /app/data/backups
+    volumes:
+      - bot_data:/app/data
+
+volumes:
+  bot_data:
