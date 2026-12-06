@@ -435,6 +435,13 @@ export async function handleLineCommand(
       }
 
       const deleted = deps.repos.groupsRepo.deleteGroup(groupId);
+      if (deleted) {
+        for (const session of memberSessions) {
+          if (session.purpose === 'managed' && session.status === 'active') {
+            deps.repos.sessionsRepo.updateSessionStatus(session.uuid, 'sleep', 'manual');
+          }
+        }
+      }
       deps.sessionManager.invalidateResponderCache(groupId);
 
       if (deleted) {

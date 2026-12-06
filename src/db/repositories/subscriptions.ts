@@ -185,10 +185,22 @@ export class SubscriptionsRepository {
     return suspendTx();
   }
 
-  setStatus(subId: string, status: SubscriptionStatus, now: number = Date.now()): SubscriptionRecord | null {
-    const info = this.db
-      .prepare('UPDATE subscriptions SET status = ?, updated_at = ? WHERE sub_id = ?')
-      .run(status, now, subId);
+  setStatus(
+    subId: string,
+    status: SubscriptionStatus,
+    now: number = Date.now(),
+    currentPeriodEnd?: number,
+  ): SubscriptionRecord | null {
+    const info =
+      currentPeriodEnd !== undefined
+        ? this.db
+            .prepare(
+              'UPDATE subscriptions SET status = ?, current_period_end = ?, updated_at = ? WHERE sub_id = ?',
+            )
+            .run(status, currentPeriodEnd, now, subId)
+        : this.db
+            .prepare('UPDATE subscriptions SET status = ?, updated_at = ? WHERE sub_id = ?')
+            .run(status, now, subId);
     if (info.changes === 0) {
       return null;
     }

@@ -538,6 +538,7 @@ export async function handleDbResetModalSubmit(
   const lockResult = await ctx.inFlightLock.run('db_reset', async () => {
     const deps = ctx.getDeps();
     if (mode === 'data_only') {
+      deps.transferQrService.stopAll();
       await deps.sessionManager.stopAll();
       deps.maintenance.resetDataOnly();
       deps.sessionManager.invalidateResponderCache();

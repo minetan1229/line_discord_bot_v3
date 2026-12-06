@@ -383,6 +383,8 @@ export class LineRegistrationService {
 
         const authTokenEnc = encryptSecret(registration.authToken, resolved.masterKey);
         const passwordEnc = encryptSecret(password, resolved.masterKey);
+        const sessionDevice =
+          purpose === 'stock' ? 'ANDROID' : type === 'self' ? 'IOSIPAD' : 'DESKTOPWIN';
 
         const createdSession = this.sessionsRepo.createSession({
           mid: registration.mid,
@@ -391,7 +393,7 @@ export class LineRegistrationService {
           passwordEnc,
           purpose,
           type,
-          device: 'ANDROID',
+          device: sessionDevice,
           status: sessionStatus,
           ownerDiscordId,
           groupId,
@@ -409,7 +411,7 @@ export class LineRegistrationService {
             price: polledOrder.price,
             purpose,
             type,
-            device: 'ANDROID',
+            device: sessionDevice,
             mid: registration.mid,
             attempts: attempt + 1,
             proxyConfigured: Boolean(proxyUrl),

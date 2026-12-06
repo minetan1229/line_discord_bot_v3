@@ -410,7 +410,15 @@ export async function handleShopPayPayCommand(
 
       const targetStatus =
         action === 'suspend' ? 'suspended' : action === 'resume' ? 'active' : 'canceled';
-      const updated = deps.repos.subscriptionsRepo.setStatus(subId, targetStatus, ctx.now());
+      const now = ctx.now();
+      let newPeriodEnd: number | undefined;
+      if (targetStatus === 'active') {
+        const existing = deps.repos.subscriptionsRepo.getSubscription(subId);
+        if (existing && (days !== null || existing.current_period_end < now)) {
+          newPeriodEnd = now + (days ?? 30) * 24 * 60 * 60 * 1000;
+        }
+      }
+      const updated = deps.repos.subscriptionsRepo.setStatus(subId, targetStatus, now, newPeriodEnd);
       if (!updated) {
         await interaction.editReply(`定期契約 \`${subId}\` が見つかりません。`);
         return true;
