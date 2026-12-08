@@ -109,38 +109,87 @@ export interface UndiciLinePaisTransportOptions {
 
 export class UndiciLinePaisTransport implements ILinePaisTransport {
   private readonly defaultTimeoutMs: number;
-  private readonly dispatchers = new Map<string, Promise<Dispatcher>>();
+  private readonly dispatchers = new Map<string, Promise<Dispatcher | null>>();
+  private readonly sessionKeys = new Map<string, Set<string>>();
 
   constructor(options?: UndiciLinePaisTransportOptions) {
     this.defaultTimeoutMs = options?.defaultTimeoutMs ?? 30_000;
   }
 
-  private async getDispatcher(proxyUrl?: string | null): Promise<Dispatcher> {
-    const key = proxyUrl ? `proxy:${proxyUrl}` : 'direct';
+  private trackSessionKey(sessionId: string | undefined, key: string): void {
+    if (!sessionId) {
+      return;
+    }
+    let set = this.sessionKeys.get(sessionId);
+    if (!set) {
+      set = new Set();
+      this.sessionKeys.set(sessionId, set);
+    }
+    set.add(key);
+  }
+
+  private async getDispatcher(
+    proxyUrl?: string | null,
+    sessionId?: string,
+  ): Promise<Dispatcher | null> {
+    const key = `${proxyUrl ? `proxy:${proxyUrl}` : 'direct'}::${sessionId ?? 'default'}`;
     const existing = this.dispatchers.get(key);
     if (existing) {
       return existing;
     }
 
-    const pending = import('undici').then((undici) => {
-      if (proxyUrl) {
-        return new undici.ProxyAgent({
-          uri: proxyUrl,
+    const pending = import('undici')
+      .then((undici): Dispatcher => {
+        if (proxyUrl) {
+          return new undici.ProxyAgent({
+            uri: proxyUrl,
+            connect: { timeout: this.defaultTimeoutMs },
+          });
+        }
+        return new undici.Agent({
+          allowH2: false,
           connect: { timeout: this.defaultTimeoutMs },
         });
-      }
-      return new undici.Agent({
-        allowH2: false,
-        connect: { timeout: this.defaultTimeoutMs },
+      })
+      .catch((error) => {
+        if (proxyUrl) {
+          throw error;
+        }
+        return null;
       });
-    });
 
     this.dispatchers.set(key, pending);
+    this.trackSessionKey(sessionId, key);
     try {
       return await pending;
     } catch (error) {
       this.dispatchers.delete(key);
       throw error;
+    }
+  }
+
+  async disposeSession(sessionId: string): Promise<void> {
+    const keys = this.sessionKeys.get(sessionId);
+    if (!keys) {
+      return;
+    }
+    this.sessionKeys.delete(sessionId);
+    for (const key of keys) {
+      const pending = this.dispatchers.get(key);
+      this.dispatchers.delete(key);
+      if (!pending) {
+        continue;
+      }
+      try {
+        const dispatcher = await pending;
+        if (dispatcher && typeof dispatcher.close === 'function') {
+          await dispatcher.close();
+        }
+      } catch (err) {
+        if (err instanceof Error && err.message.length === 0) {
+          return;
+        }
+      }
     }
   }
 
@@ -152,19 +201,38 @@ export class UndiciLinePaisTransport implements ILinePaisTransport {
     }, timeoutMs);
 
     try {
-      const undici = await import('undici');
-      const dispatcher = await this.getDispatcher(req.proxyUrl);
-      const response = await undici.request(req.url, {
+      const dispatcher = await this.getDispatcher(req.proxyUrl, req.sessionId);
+      if (dispatcher) {
+        const undici = await import('undici');
+        const response = await undici.request(req.url, {
+          method: req.method,
+          headers: req.headers,
+          body: req.body,
+          dispatcher,
+          signal: controller.signal,
+        });
+        const arrayBuf = await response.body.arrayBuffer();
+        return {
+          status: response.statusCode,
+          headers: normalizeHeaders(response.headers),
+          body: new Uint8Array(arrayBuf),
+        };
+      }
+
+      const fetchRes = await fetch(req.url, {
         method: req.method,
         headers: req.headers,
-        body: req.body,
-        dispatcher,
+        body: new Uint8Array(req.body),
         signal: controller.signal,
       });
-      const arrayBuf = await response.body.arrayBuffer();
+      const arrayBuf = await fetchRes.arrayBuffer();
+      const headers: Record<string, string | string[]> = {};
+      fetchRes.headers.forEach((value, key) => {
+        headers[key.toLowerCase()] = value;
+      });
       return {
-        status: response.statusCode,
-        headers: normalizeHeaders(response.headers),
+        status: fetchRes.status,
+        headers,
         body: new Uint8Array(arrayBuf),
       };
     } catch (error) {

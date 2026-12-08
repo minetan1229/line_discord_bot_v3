@@ -16,6 +16,7 @@ import {
 import { UndiciLinePaisTransport } from './transport.js';
 import {
   LineRegistrationError,
+  type AndroidHeaderProfile,
   type ILinePaisTransport,
   type ILineRegistrar,
   type LineRegistrationResult,
@@ -48,6 +49,40 @@ const LINE_PUBLIC_KEY = [
 const DEFAULT_DEVICE_MODEL = 'SM-N950F';
 const DEFAULT_X_LINE_APP = 'ANDROID\t26.11.0\tAndroid OS\t16';
 const DEFAULT_USER_AGENT = 'Line/26.11.0';
+const DEFAULT_X_LAL = 'ja_JP';
+
+export const ANDROID_REGISTRATION_PROFILES: readonly AndroidHeaderProfile[] = [
+  {
+    deviceModel: 'SM-N950F',
+    xLineApplication: 'ANDROID\t26.11.0\tAndroid OS\t16',
+    userAgent: 'Line/26.11.0',
+    xLal: 'ja_JP',
+  },
+  {
+    deviceModel: 'Pixel 8',
+    xLineApplication: 'ANDROID\t26.11.0\tAndroid OS\t15',
+    userAgent: 'Line/26.11.0',
+    xLal: 'en_US',
+  },
+  {
+    deviceModel: 'SM-S918B',
+    xLineApplication: 'ANDROID\t26.11.0\tAndroid OS\t14',
+    userAgent: 'Line/26.11.0',
+    xLal: 'zh_HK',
+  },
+  {
+    deviceModel: 'XQ-DQ72',
+    xLineApplication: 'ANDROID\t26.10.2\tAndroid OS\t15',
+    userAgent: 'Line/26.10.2',
+    xLal: 'ja_JP',
+  },
+  {
+    deviceModel: 'CPH2449',
+    xLineApplication: 'ANDROID\t26.10.1\tAndroid OS\t14',
+    userAgent: 'Line/26.10.1',
+    xLal: 'zh_HK',
+  },
+];
 
 const THRIFT_APP_EXCEPTION_NAMES = new Map<number, string>([
   [0, 'UNKNOWN'],
@@ -79,6 +114,8 @@ export interface LineJsRegistrarOptions {
   deviceModel?: string;
   xLineApplication?: string;
   userAgent?: string;
+  xLal?: string;
+  extraHeaders?: Record<string, string>;
   timeoutMs?: number;
 }
 
@@ -333,6 +370,8 @@ export class LineJsRegistrar implements ILineRegistrar {
   private readonly defaultDeviceModel: string;
   private readonly defaultXLineApp: string;
   private readonly defaultUserAgent: string;
+  private readonly defaultXLal: string;
+  private readonly defaultExtraHeaders?: Record<string, string>;
   private readonly timeoutMs: number;
 
   constructor(options: LineJsRegistrarOptions = {}) {
@@ -346,6 +385,12 @@ export class LineJsRegistrar implements ILineRegistrar {
     this.defaultDeviceModel = options.deviceModel ?? DEFAULT_DEVICE_MODEL;
     this.defaultXLineApp = options.xLineApplication ?? DEFAULT_X_LINE_APP;
     this.defaultUserAgent = options.userAgent ?? DEFAULT_USER_AGENT;
+    this.defaultXLal = options.xLal ?? DEFAULT_X_LAL;
+    this.defaultExtraHeaders = options.extraHeaders;
+  }
+
+  async disposeRegistrationSession(sessionId: string): Promise<void> {
+    await this.transport.disposeSession?.(sessionId);
   }
 
   private async callPais(
@@ -357,6 +402,9 @@ export class LineJsRegistrar implements ILineRegistrar {
       encryptedLegy: boolean;
       xLineApplication: string;
       userAgent: string;
+      xLal: string;
+      extraHeaders?: Record<string, string>;
+      transportSessionId?: string;
     },
   ): Promise<unknown> {
     const protocol = Protocols[3];
@@ -390,6 +438,7 @@ export class LineJsRegistrar implements ILineRegistrar {
         url: this.encryptedUrl,
         method: 'POST',
         headers: {
+          ...context.extraHeaders,
           'x-line-application': context.xLineApplication,
           'x-le': LEGY_LE,
           'x-lap': LEGY_LAP,
@@ -397,7 +446,7 @@ export class LineJsRegistrar implements ILineRegistrar {
           'x-lcs': xLcs,
           'user-agent': context.userAgent,
           'content-type': 'application/x-thrift; protocol=TBINARY',
-          'x-lal': 'ja_JP',
+          'x-lal': context.xLal,
           'x-lhm': 'POST',
           accept: '*/*',
           'accept-encoding': 'gzip, deflate',
@@ -405,6 +454,7 @@ export class LineJsRegistrar implements ILineRegistrar {
         },
         body: new Uint8Array(encrypted),
         proxyUrl: context.proxyUrl,
+        sessionId: context.transportSessionId,
         timeoutMs: this.timeoutMs,
       });
 
@@ -448,16 +498,18 @@ export class LineJsRegistrar implements ILineRegistrar {
         url: this.plainPaisUrl,
         method: 'POST',
         headers: {
+          ...context.extraHeaders,
           'x-line-application': context.xLineApplication,
           'x-lpv': LEGY_LPV,
           'user-agent': context.userAgent,
           'content-type': 'application/x-thrift; protocol=TBINARY',
-          'x-lal': 'ja_JP',
+          'x-lal': context.xLal,
           'x-lhm': 'POST',
           accept: 'application/x-thrift',
         },
         body: new Uint8Array(thriftBody),
         proxyUrl: context.proxyUrl,
+        sessionId: context.transportSessionId,
         timeoutMs: this.timeoutMs,
       });
       if (res.status !== 200 || res.body.length === 0) {
@@ -515,6 +567,12 @@ export class LineJsRegistrar implements ILineRegistrar {
     const deviceModel = input.deviceModel ?? this.defaultDeviceModel;
     const xLineApplication = input.xLineApplication ?? this.defaultXLineApp;
     const userAgent = input.userAgent ?? this.defaultUserAgent;
+    const xLal = input.xLal ?? this.defaultXLal;
+    const extraHeaders =
+      this.defaultExtraHeaders || input.extraHeaders
+        ? { ...this.defaultExtraHeaders, ...input.extraHeaders }
+        : undefined;
+    const transportSessionId = input.transportSessionId ?? randomUUID();
     const encryptedLegy = input.encryptedLegy ?? this.defaultEncryptedLegy;
     const proxyUrl = input.proxyUrl ?? null;
     const displayName = input.displayName?.trim() || generateHexDisplayName();
@@ -525,6 +583,9 @@ export class LineJsRegistrar implements ILineRegistrar {
       encryptedLegy,
       xLineApplication,
       userAgent,
+      xLal,
+      extraHeaders,
+      transportSessionId,
     };
 
     const sessionRes = await this.callPais(
@@ -634,6 +695,9 @@ export class LineJsRegistrar implements ILineRegistrar {
       encryptedLegy,
       xLineApplication,
       userAgent,
+      xLal,
+      extraHeaders,
+      transportSessionId,
     };
   }
 
@@ -656,6 +720,9 @@ export class LineJsRegistrar implements ILineRegistrar {
       encryptedLegy: session.encryptedLegy,
       xLineApplication: session.xLineApplication,
       userAgent: session.userAgent,
+      xLal: session.xLal ?? this.defaultXLal,
+      extraHeaders: session.extraHeaders,
+      transportSessionId: session.transportSessionId,
     };
 
     const verifyRes = asNumericKeyedRecord(

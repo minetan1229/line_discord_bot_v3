@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { loadConfig } from '../config/index.js';
 import { encryptSecret } from '../crypto/index.js';
 import type { SqliteDatabase } from '../db/database.js';
@@ -5,7 +6,7 @@ import { AuditLogsRepository } from '../db/repositories/auditLogs.js';
 import { SessionsRepository } from '../db/repositories/sessions.js';
 import { FivesimClient, extractSmsCode } from './client.js';
 import { generateHexDisplayName } from './password.js';
-import { LineJsRegistrar } from './registrar.js';
+import { ANDROID_REGISTRATION_PROFILES, LineJsRegistrar } from './registrar.js';
 import {
   FIVESIM_DEFAULT_OPERATOR,
   FIVESIM_DEFAULT_PRODUCT,
@@ -13,6 +14,7 @@ import {
   FivesimError,
   FivesimTimeoutError,
   LineRegistrationError,
+  type AndroidHeaderProfile,
   type FivesimCombinedStatus,
   type FivesimOrder,
   type IFivesimClient,
@@ -64,6 +66,16 @@ function isRetryableNumberError(error: unknown): boolean {
   return error instanceof LineRegistrationError && error.isRetryableNumber;
 }
 
+export function parseProxyPool(proxySpec: string | null | undefined): string[] {
+  if (!proxySpec) {
+    return [];
+  }
+  return proxySpec
+    .split(/[,\n;\s]+/)
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+}
+
 export class LineRegistrationService {
   private readonly db: SqliteDatabase;
   private readonly env?: NodeJS.ProcessEnv;
@@ -83,6 +95,7 @@ export class LineRegistrationService {
 
   private inFlightCount = 0;
   private lastAttemptStartedAt: number | null = null;
+  private rotationCursor = 0;
 
   constructor(options: LineRegistrationServiceOptions) {
     this.db = options.db;
@@ -282,8 +295,16 @@ export class LineRegistrationService {
       const operator = options.operator ?? FIVESIM_DEFAULT_OPERATOR;
       const product = options.product ?? FIVESIM_DEFAULT_PRODUCT;
       const password = options.password ?? resolved.defaultLinePassword;
-      const proxyUrl =
+      const rawProxySpec =
         options.proxyUrl !== undefined ? options.proxyUrl : resolved.lineRegisterProxyUrl;
+      const proxyPool = parseProxyPool(rawProxySpec);
+      const headerProfiles =
+        options.headerProfiles && options.headerProfiles.length > 0
+          ? options.headerProfiles
+          : ANDROID_REGISTRATION_PROFILES;
+      const rotateHeaders = options.rotateHeaders !== false;
+      const baseCursor = this.rotationCursor;
+      this.rotationCursor = (this.rotationCursor + 1) % 1_000_000;
       const timeoutMs = options.timeoutMs ?? this.defaultTimeoutMs;
       const pollIntervalMs = options.pollIntervalMs ?? this.defaultPollIntervalMs;
       const maxRetries = options.maxRetries ?? this.defaultMaxRetries;
@@ -292,139 +313,189 @@ export class LineRegistrationService {
       const groupId = purpose === 'stock' ? null : (options.groupId ?? null);
       const ownerDiscordId = purpose === 'stock' ? null : (options.ownerDiscordId ?? null);
       const sessionStatus = purpose === 'stock' ? 'stock' : 'active';
+      let lastError: unknown = null;
 
       for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        const attemptIndex = baseCursor + attempt;
+        const proxyUrl =
+          proxyPool.length > 0 ? proxyPool[attemptIndex % proxyPool.length] : null;
+        const headerProfile: AndroidHeaderProfile = rotateHeaders
+          ? headerProfiles[attemptIndex % headerProfiles.length]
+          : headerProfiles[0];
+        const transportSessionId = `reg-${attempt}-${randomUUID()}`;
         const displayName = options.displayName?.trim() || generateHexDisplayName();
         const order = await client.buyActivationNumber(operator, product);
 
-        let regSession: LineRegistrationSession;
         try {
-          regSession = await this.registrar.startRegistration({
-            phoneNumber: order.phone,
-            countryCode: '852',
-            displayName,
-            password,
-            proxyUrl,
-          });
-        } catch (startErr) {
-          const retryable = isRetryableNumberError(startErr);
-          await this.refundBadOrder(client, order.id, retryable);
-          if (retryable && attempt + 1 < maxAttempts) {
-            continue;
+          let regSession: LineRegistrationSession;
+          try {
+            regSession = await this.registrar.startRegistration({
+              phoneNumber: order.phone,
+              countryCode: '852',
+              displayName,
+              password,
+              proxyUrl,
+              deviceModel: headerProfile.deviceModel,
+              xLineApplication: headerProfile.xLineApplication,
+              userAgent: headerProfile.userAgent,
+              xLal: headerProfile.xLal,
+              extraHeaders: options.extraHeaders,
+              transportSessionId,
+            });
+          } catch (startErr) {
+            lastError = startErr;
+            const retryable = isRetryableNumberError(startErr);
+            await this.refundBadOrder(client, order.id, retryable);
+            if (retryable && attempt + 1 < maxAttempts) {
+              continue;
+            }
+            this.auditLogsRepo.record({
+              category: 'fivesim',
+              event: 'registration_failed',
+              actorDiscordId: options.actorDiscordId ?? null,
+              targetId: String(order.id),
+              summary: `LINE startRegistration failed for order ${order.id} (attempt ${attempt + 1}/${maxAttempts})`,
+              meta: {
+                orderId: order.id,
+                attempts: attempt + 1,
+                retryable,
+                reason: startErr instanceof Error ? startErr.message : String(startErr),
+              },
+            });
+            throw startErr;
           }
-          this.auditLogsRepo.record({
-            category: 'fivesim',
-            event: 'registration_failed',
-            actorDiscordId: options.actorDiscordId ?? null,
-            targetId: String(order.id),
-            summary: `LINE startRegistration failed for order ${order.id} (attempt ${attempt + 1}/${maxAttempts})`,
-            meta: {
-              orderId: order.id,
-              attempts: attempt + 1,
-              retryable,
-              reason: startErr instanceof Error ? startErr.message : String(startErr),
-            },
-          });
-          throw startErr;
-        }
 
-        let polledOrder: FivesimOrder;
-        let smsCode: string;
-        try {
-          const polled = await this.waitForSmsCode(client, order, timeoutMs, pollIntervalMs);
-          polledOrder = polled.order;
-          smsCode = polled.smsCode;
-        } catch (pollErr) {
-          if (isRetryableNumberError(pollErr) && attempt + 1 < maxAttempts) {
-            continue;
+          let polledOrder: FivesimOrder;
+          let smsCode: string;
+          try {
+            const polled = await this.waitForSmsCode(client, order, timeoutMs, pollIntervalMs);
+            polledOrder = polled.order;
+            smsCode = polled.smsCode;
+          } catch (pollErr) {
+            lastError = pollErr;
+            if (pollErr instanceof FivesimTimeoutError) {
+              if (attempt + 1 < maxAttempts) {
+                this.auditLogsRepo.record({
+                  category: 'fivesim',
+                  event: 'sms_timeout_retrying',
+                  actorDiscordId: options.actorDiscordId ?? null,
+                  targetId: String(order.id),
+                  summary: `SMS timeout on order ${order.id}; retrying next phone number (${attempt + 2}/${maxAttempts})`,
+                  meta: {
+                    orderId: order.id,
+                    attempt: attempt + 1,
+                    maxAttempts,
+                    proxyUsed: proxyUrl,
+                    deviceModel: headerProfile.deviceModel,
+                  },
+                });
+                continue;
+              }
+              throw pollErr;
+            }
+            if (isRetryableNumberError(pollErr)) {
+              await this.refundBadOrder(client, order.id, true);
+              if (attempt + 1 < maxAttempts) {
+                continue;
+              }
+            }
+            throw pollErr;
           }
-          throw pollErr;
-        }
 
-        let registration: LineRegistrationResult;
-        try {
-          registration = await this.registrar.submitSmsCode(regSession, smsCode);
-        } catch (submitErr) {
-          const retryable = isRetryableNumberError(submitErr);
-          await this.refundBadOrder(client, polledOrder.id, retryable);
-          if (retryable && attempt + 1 < maxAttempts) {
-            continue;
+          let registration: LineRegistrationResult;
+          try {
+            registration = await this.registrar.submitSmsCode(regSession, smsCode);
+          } catch (submitErr) {
+            lastError = submitErr;
+            const retryable = isRetryableNumberError(submitErr);
+            await this.refundBadOrder(client, polledOrder.id, retryable);
+            if (retryable && attempt + 1 < maxAttempts) {
+              continue;
+            }
+            this.auditLogsRepo.record({
+              category: 'fivesim',
+              event: 'registration_failed',
+              actorDiscordId: options.actorDiscordId ?? null,
+              targetId: String(polledOrder.id),
+              summary: `LINE submitSmsCode failed for order ${polledOrder.id} (attempt ${attempt + 1}/${maxAttempts})`,
+              meta: {
+                orderId: polledOrder.id,
+                attempts: attempt + 1,
+                retryable,
+                reason: submitErr instanceof Error ? submitErr.message : String(submitErr),
+              },
+            });
+            throw submitErr;
           }
-          this.auditLogsRepo.record({
-            category: 'fivesim',
-            event: 'registration_failed',
-            actorDiscordId: options.actorDiscordId ?? null,
-            targetId: String(polledOrder.id),
-            summary: `LINE submitSmsCode failed for order ${polledOrder.id} (attempt ${attempt + 1}/${maxAttempts})`,
-            meta: {
-              orderId: polledOrder.id,
-              attempts: attempt + 1,
-              retryable,
-              reason: submitErr instanceof Error ? submitErr.message : String(submitErr),
-            },
-          });
-          throw submitErr;
-        }
 
-        try {
-          await client.finishOrder(polledOrder.id);
-        } catch (finishErr) {
-          this.auditLogsRepo.record({
-            category: 'fivesim',
-            event: 'finish_order_warning',
-            actorDiscordId: options.actorDiscordId ?? null,
-            targetId: String(polledOrder.id),
-            summary: `5sim finishOrder warning for order ${polledOrder.id}`,
-            meta: {
-              reason: finishErr instanceof Error ? finishErr.message : String(finishErr),
-            },
-          });
-        }
+          try {
+            await client.finishOrder(polledOrder.id);
+          } catch (finishErr) {
+            this.auditLogsRepo.record({
+              category: 'fivesim',
+              event: 'finish_order_warning',
+              actorDiscordId: options.actorDiscordId ?? null,
+              targetId: String(polledOrder.id),
+              summary: `5sim finishOrder warning for order ${polledOrder.id}`,
+              meta: {
+                reason: finishErr instanceof Error ? finishErr.message : String(finishErr),
+              },
+            });
+          }
 
-        const authTokenEnc = encryptSecret(registration.authToken, resolved.masterKey);
-        const passwordEnc = encryptSecret(password, resolved.masterKey);
-        const sessionDevice =
-          purpose === 'stock' ? 'ANDROID' : type === 'self' ? 'IOSIPAD' : 'DESKTOPWIN';
+          const authTokenEnc = encryptSecret(registration.authToken, resolved.masterKey);
+          const passwordEnc = encryptSecret(password, resolved.masterKey);
+          const sessionDevice =
+            purpose === 'stock' ? 'ANDROID' : type === 'self' ? 'IOSIPAD' : 'DESKTOPWIN';
 
-        const createdSession = this.sessionsRepo.createSession({
-          mid: registration.mid,
-          displayName: registration.displayName,
-          authTokenEnc,
-          passwordEnc,
-          purpose,
-          type,
-          device: sessionDevice,
-          status: sessionStatus,
-          ownerDiscordId,
-          groupId,
-        });
-
-        this.auditLogsRepo.record({
-          category: 'fivesim',
-          event: 'line_registered',
-          actorDiscordId: options.actorDiscordId ?? null,
-          targetId: createdSession.uuid,
-          summary: `Registered Hong Kong LINE account ${createdSession.display_name} (${purpose})`,
-          meta: {
-            orderId: polledOrder.id,
-            operator: polledOrder.operator,
-            price: polledOrder.price,
+          const createdSession = this.sessionsRepo.createSession({
+            mid: registration.mid,
+            displayName: registration.displayName,
+            authTokenEnc,
+            passwordEnc,
             purpose,
             type,
             device: sessionDevice,
-            mid: registration.mid,
-            attempts: attempt + 1,
-            proxyConfigured: Boolean(proxyUrl),
-          },
-        });
+            status: sessionStatus,
+            ownerDiscordId,
+            groupId,
+          });
 
-        return {
-          session: createdSession,
-          order: polledOrder,
-          registration,
-          attempts: attempt + 1,
-          proxyUsed: proxyUrl ?? null,
-        };
+          this.auditLogsRepo.record({
+            category: 'fivesim',
+            event: 'line_registered',
+            actorDiscordId: options.actorDiscordId ?? null,
+            targetId: createdSession.uuid,
+            summary: `Registered Hong Kong LINE account ${createdSession.display_name} (${purpose})`,
+            meta: {
+              orderId: polledOrder.id,
+              operator: polledOrder.operator,
+              price: polledOrder.price,
+              purpose,
+              type,
+              device: sessionDevice,
+              deviceModel: headerProfile.deviceModel,
+              xLineApplication: headerProfile.xLineApplication,
+              mid: registration.mid,
+              attempts: attempt + 1,
+              proxyConfigured: Boolean(proxyUrl),
+            },
+          });
+
+          return {
+            session: createdSession,
+            order: polledOrder,
+            registration,
+            attempts: attempt + 1,
+            proxyUsed: proxyUrl ?? null,
+          };
+        } finally {
+          await this.registrar.disposeRegistrationSession?.(transportSessionId);
+        }
+      }
+
+      if (lastError !== null) {
+        throw lastError;
       }
 
       throw new FivesimError('Exceeded maximum 5sim registration retry attempts', {

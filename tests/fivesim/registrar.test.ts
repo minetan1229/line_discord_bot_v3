@@ -384,5 +384,25 @@ describe('LineJsRegistrar', () => {
     expect(capturedRequests[0].headers['x-lap']).toBe('5');
     expect(capturedRequests[0].headers['x-lcs']).toMatch(/^0008/);
     expect(capturedRequests[0].headers['x-line-application']).toMatch(/^ANDROID\t/);
+
+    await expect(
+      registrar.startRegistration({
+        phoneNumber: '+85291112222',
+        countryCode: '852',
+        password: 'pw',
+        deviceModel: 'Pixel 8',
+        xLineApplication: 'ANDROID\t26.11.0\tAndroid OS\t15',
+        userAgent: 'Line/26.11.0-custom',
+        xLal: 'zh_HK',
+        extraHeaders: { 'x-forwarded-for': '203.0.113.9' },
+        transportSessionId: 'sess-custom-1',
+      }),
+    ).rejects.toMatchObject({ code: 'EMPTY_RESPONSE' });
+
+    expect(capturedRequests[1].headers['x-line-application']).toBe('ANDROID\t26.11.0\tAndroid OS\t15');
+    expect(capturedRequests[1].headers['user-agent']).toBe('Line/26.11.0-custom');
+    expect(capturedRequests[1].headers['x-lal']).toBe('zh_HK');
+    expect(capturedRequests[1].headers['x-forwarded-for']).toBe('203.0.113.9');
+    expect(capturedRequests[1].sessionId).toBe('sess-custom-1');
   });
 });

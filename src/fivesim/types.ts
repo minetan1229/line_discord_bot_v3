@@ -164,6 +164,7 @@ export interface LinePaisTransportRequest {
   headers: Record<string, string>;
   body: Uint8Array;
   proxyUrl?: string | null;
+  sessionId?: string;
   timeoutMs?: number;
 }
 
@@ -175,6 +176,14 @@ export interface LinePaisTransportResponse {
 
 export interface ILinePaisTransport {
   request(req: LinePaisTransportRequest): Promise<LinePaisTransportResponse>;
+  disposeSession?: (sessionId: string) => Promise<void> | void;
+}
+
+export interface AndroidHeaderProfile {
+  deviceModel: string;
+  xLineApplication: string;
+  userAgent: string;
+  xLal?: string;
 }
 
 export interface StartLineRegistrationInput {
@@ -186,6 +195,9 @@ export interface StartLineRegistrationInput {
   deviceModel?: string;
   xLineApplication?: string;
   userAgent?: string;
+  xLal?: string;
+  extraHeaders?: Record<string, string>;
+  transportSessionId?: string;
   encryptedLegy?: boolean;
 }
 
@@ -206,6 +218,9 @@ export interface LineRegistrationSession {
   encryptedLegy: boolean;
   xLineApplication: string;
   userAgent: string;
+  xLal?: string;
+  extraHeaders?: Record<string, string>;
+  transportSessionId?: string;
 }
 
 export interface LineRegistrationResult {
@@ -227,6 +242,7 @@ export interface ILineRegistrar {
     session: LineRegistrationSession,
     pinCode: string,
   ): Promise<LineRegistrationResult>;
+  disposeRegistrationSession?: (sessionId: string) => Promise<void> | void;
 }
 
 export class LineRegistrationError extends Error {
@@ -268,6 +284,9 @@ export interface RegisterLineAccountOptions {
   displayName?: string;
   password?: string;
   proxyUrl?: string | null;
+  headerProfiles?: AndroidHeaderProfile[];
+  extraHeaders?: Record<string, string>;
+  rotateHeaders?: boolean;
   timeoutMs?: number;
   pollIntervalMs?: number;
   maxRetries?: number;

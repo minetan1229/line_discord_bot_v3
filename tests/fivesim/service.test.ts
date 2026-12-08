@@ -282,11 +282,173 @@ describe('LineRegistrationService', () => {
       },
     });
 
-    await expect(service.registerLineAccount()).rejects.toBeInstanceOf(FivesimTimeoutError);
+    await expect(service.registerLineAccount({ maxRetries: 0 })).rejects.toBeInstanceOf(
+      FivesimTimeoutError,
+    );
     expect(cancelledIds).toEqual([888]);
     expect(new SessionsRepository(db).countAvailableStock()).toBe(0);
     const logs = new AuditLogsRepository(db).query({ category: 'fivesim', event: 'sms_timeout' });
     expect(logs).toHaveLength(1);
+  });
+
+  it('retries with next phone number and rotates headers and proxies on SMS timeout', async () => {
+    const db = createTestDb();
+    const cancelledIds: number[] = [];
+    const finishedIds: number[] = [];
+    const disposedSessionIds: string[] = [];
+    const seenInputs: Array<{
+      phoneNumber: string;
+      proxyUrl?: string | null;
+      deviceModel?: string;
+      xLineApplication?: string;
+      userAgent?: string;
+      xLal?: string;
+      transportSessionId?: string;
+    }> = [];
+    let buyCount = 0;
+    let currentTime = 2_000_000;
+
+    const fakeClient: IFivesimClient = {
+      async getBalance() {
+        return { id: 1, email: '', balance: 50, frozenBalance: 0, rating: 100, raw: {} };
+      },
+      async getHongKongStatus() {
+        return {
+          country: 'hongkong',
+          operator: 'any',
+          product: 'line',
+          totalCount: 10,
+          minCost: 10,
+          maxCost: 10,
+          operators: [],
+          raw: {},
+        };
+      },
+      async buyActivationNumber() {
+        buyCount += 1;
+        return makeOrder({
+          id: 887 + buyCount,
+          phone: buyCount === 1 ? '+85291110001' : '+85291110002',
+          status: 'PENDING',
+          sms: [],
+        });
+      },
+      async checkOrder(orderId) {
+        if (orderId === 888) {
+          return makeOrder({ id: orderId, status: 'PENDING', sms: [] });
+        }
+        return makeOrder({
+          id: orderId,
+          status: 'RECEIVED',
+          sms: [{ id: 1, createdAt: '', date: '', sender: 'LINE', text: '654321', code: '654321' }],
+        });
+      },
+      async finishOrder(orderId) {
+        finishedIds.push(orderId);
+        return makeOrder({ id: orderId, status: 'FINISHED' });
+      },
+      async cancelOrder(orderId) {
+        cancelledIds.push(orderId);
+        return makeOrder({ id: orderId, status: 'CANCELED' });
+      },
+      async banOrder(orderId) {
+        return makeOrder({ id: orderId, status: 'BANNED' });
+      },
+    };
+
+    const fakeRegistrar: ILineRegistrar = {
+      async startRegistration(input): Promise<LineRegistrationSession> {
+        seenInputs.push({
+          phoneNumber: input.phoneNumber,
+          proxyUrl: input.proxyUrl,
+          deviceModel: input.deviceModel,
+          xLineApplication: input.xLineApplication,
+          userAgent: input.userAgent,
+          xLal: input.xLal,
+          transportSessionId: input.transportSessionId,
+        });
+        return {
+          authSessionId: `s-${seenInputs.length}`,
+          udid: `u-${seenInputs.length}`,
+          deviceModel: input.deviceModel ?? 'SM-N950F',
+          device: 'ANDROID',
+          countryCode: '852',
+          regionCode: 'HK',
+          phoneNumber: input.phoneNumber,
+          formattedPhoneNumber: input.phoneNumber,
+          displayName: input.displayName ?? 'hex_retry',
+          password: input.password,
+          proxyUrl: input.proxyUrl ?? null,
+          availableMethods: [1],
+          aesKeyHex: '00'.repeat(16),
+          encryptedLegy: false,
+          xLineApplication: input.xLineApplication ?? 'ANDROID\t26.11.0\tAndroid OS\t16',
+          userAgent: input.userAgent ?? 'Line/26.11.0',
+          xLal: input.xLal,
+          transportSessionId: input.transportSessionId,
+        };
+      },
+      async submitSmsCode(session, pinCode): Promise<LineRegistrationResult> {
+        expect(pinCode).toBe('654321');
+        return {
+          mid: 'ucccccccccccccccccccccccccccccccc',
+          authToken: 'retry-token-ok',
+          authKey: 'ucccccccccccccccccccccccccccccccc:a2V5',
+          primaryToken: 'ucccccccccccccccccccccccccccccccc:iat.sig',
+          accessTokenV3: 'retry-token-ok',
+          refreshToken: null,
+          durationUntilRefreshInSec: null,
+          loginSessionId: null,
+          displayName: session.displayName,
+          device: 'ANDROID',
+        };
+      },
+      async disposeRegistrationSession(sessionId) {
+        disposedSessionIds.push(sessionId);
+      },
+    };
+
+    const service = new LineRegistrationService({
+      db,
+      env: {
+        MASTER_ENCRYPTION_KEY: MASTER_KEY_HEX,
+        FIVESIM_API_KEY: 'env-key',
+        LINE_REGISTER_PROXY_URL: 'http://proxy-a:8080, http://proxy-b:8080',
+      },
+      fivesimClientFactory: () => fakeClient,
+      registrar: fakeRegistrar,
+      cooldownMs: 0,
+      defaultTimeoutMs: 60_000,
+      defaultPollIntervalMs: 30_000,
+      defaultMaxRetries: 2,
+      now: () => currentTime,
+      sleep: async (ms) => {
+        currentTime += ms;
+      },
+    });
+
+    const result = await service.registerLineAccount({ purpose: 'stock' });
+
+    expect(result.attempts).toBe(2);
+    expect(result.order.id).toBe(889);
+    expect(result.proxyUsed).toBe('http://proxy-b:8080');
+    expect(cancelledIds).toEqual([888]);
+    expect(finishedIds).toEqual([889]);
+    expect(seenInputs).toHaveLength(2);
+    expect(seenInputs[0].proxyUrl).toBe('http://proxy-a:8080');
+    expect(seenInputs[1].proxyUrl).toBe('http://proxy-b:8080');
+    expect(seenInputs[0].deviceModel).not.toBe(seenInputs[1].deviceModel);
+    expect(seenInputs[0].xLineApplication).not.toBe(seenInputs[1].xLineApplication);
+    expect(seenInputs[0].transportSessionId).not.toBe(seenInputs[1].transportSessionId);
+    expect(disposedSessionIds).toEqual([
+      seenInputs[0].transportSessionId,
+      seenInputs[1].transportSessionId,
+    ]);
+    const retryLogs = new AuditLogsRepository(db).query({
+      category: 'fivesim',
+      event: 'sms_timeout_retrying',
+    });
+    expect(retryLogs).toHaveLength(1);
   });
 
   it('caps retries at max 2 retries (3 total attempts) on banned or used numbers', async () => {
