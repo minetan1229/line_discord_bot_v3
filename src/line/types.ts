@@ -71,10 +71,19 @@ export interface SendMessageResult {
   id: string;
 }
 
+export interface LineDebugLogEntry {
+  type: string;
+  data: unknown;
+}
+
+export type LineDebugLogger = (scope: string, message: string, meta?: Record<string, unknown>) => void;
+
 export interface LoginWithTokenOptions {
   authToken: string;
   device: SessionDevice;
   proxyUrl?: string;
+  debug?: boolean;
+  onLog?: (entry: LineDebugLogEntry) => void;
 }
 
 export interface LoginWithQrOptions {
@@ -82,6 +91,8 @@ export interface LoginWithQrOptions {
   onQrUrl: (url: string) => Promise<void> | void;
   onPincode?: (pin: string) => Promise<void> | void;
   proxyUrl?: string;
+  debug?: boolean;
+  onLog?: (entry: LineDebugLogEntry) => void;
 }
 
 export interface LoginWithEmailOptions {
@@ -91,6 +102,8 @@ export interface LoginWithEmailOptions {
   pincode?: string;
   onPincode?: (pin: string) => Promise<void> | void;
   proxyUrl?: string;
+  debug?: boolean;
+  onLog?: (entry: LineDebugLogEntry) => void;
 }
 
 export interface ILineClient {
@@ -105,6 +118,7 @@ export interface ILineClient {
   disconnect(): Promise<void>;
   onAuthTokenUpdate(listener: (newToken: string) => void | Promise<void>): () => void;
   onDisconnect?(listener: (reason: string) => void): () => void;
+  onLog?(listener: (entry: LineDebugLogEntry) => void): () => void;
   sendChatChecked?(chatMid: string, lastMessageId: string): Promise<void>;
 }
 

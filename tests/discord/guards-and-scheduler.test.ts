@@ -187,5 +187,22 @@ describe('Guards (CooldownGuard, InFlightLock, AsyncSemaphore) and BackgroundSch
     const remainingOld = ctx.repos.auditLogsRepo
       .query({ event: 'old_event' });
     expect(remainingOld).toHaveLength(0);
+
+    ctx.repos.auditLogsRepo.record({
+      category: 'startup',
+      event: 'kept_old_event',
+      summary: '120 days old kept',
+      createdAt: now - 120 * 86_400_000,
+    });
+    const keepAllScheduler = new BackgroundScheduler({
+      sessionsRepo: ctx.repos.sessionsRepo,
+      subscriptionsRepo: ctx.repos.subscriptionsRepo,
+      auditLogsRepo: ctx.repos.auditLogsRepo,
+      sessionManager: ctx.sessionManager,
+      auditMaxAgeDays: 0,
+      now: () => now,
+    });
+    expect(keepAllScheduler.purgeOldAuditLogs()).toBe(0);
+    expect(ctx.repos.auditLogsRepo.query({ event: 'kept_old_event' })).toHaveLength(1);
   });
 });

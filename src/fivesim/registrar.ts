@@ -159,6 +159,8 @@ export interface LineJsRegistrarOptions {
   xLal?: string;
   extraHeaders?: Record<string, string>;
   timeoutMs?: number;
+  debug?: boolean;
+  onDebugLog?: (scope: string, message: string, meta?: Record<string, unknown>) => void;
 }
 
 function u16be(value: number): Buffer {
@@ -415,6 +417,8 @@ export class LineJsRegistrar implements ILineRegistrar {
   private readonly defaultXLal: string;
   private readonly defaultExtraHeaders?: Record<string, string>;
   private readonly timeoutMs: number;
+  private readonly debug: boolean;
+  private readonly onDebugLog?: (scope: string, message: string, meta?: Record<string, unknown>) => void;
 
   constructor(options: LineJsRegistrarOptions = {}) {
     this.base = new BaseClient({ device: 'ANDROID' });
@@ -429,6 +433,8 @@ export class LineJsRegistrar implements ILineRegistrar {
     this.defaultUserAgent = options.userAgent ?? DEFAULT_USER_AGENT;
     this.defaultXLal = options.xLal ?? DEFAULT_X_LAL;
     this.defaultExtraHeaders = options.extraHeaders;
+    this.debug = options.debug ?? false;
+    this.onDebugLog = options.onDebugLog;
   }
 
   async disposeRegistrationSession(sessionId: string): Promise<void> {
@@ -453,6 +459,19 @@ export class LineJsRegistrar implements ILineRegistrar {
     const thriftBody = Buffer.from(this.base.thrift.writeThrift(args, method, protocol));
     const leInt = Number.parseInt(LEGY_LE, 10);
     const fixBytes = (leInt & 4) === 4;
+
+    if (this.debug) {
+      this.onDebugLog?.('line-pais', `rpc:start ${method}`, {
+        method,
+        encryptedLegy: context.encryptedLegy,
+        xLineApplication: context.xLineApplication,
+        userAgent: context.userAgent,
+        xLal: context.xLal,
+        forwardedIp: context.extraHeaders?.['x-forwarded-for'] ?? null,
+        proxyConfigured: Boolean(context.proxyUrl),
+        sessionId: context.transportSessionId ?? null,
+      });
+    }
 
     let responseBytes: Uint8Array;
     if (context.encryptedLegy) {
@@ -578,7 +597,21 @@ export class LineJsRegistrar implements ILineRegistrar {
     }
 
     if (parsed.data[1]) {
-      throw classifyPaisException(method, asNumericKeyedRecord(parsed.data[1]));
+      const classified = classifyPaisException(method, asNumericKeyedRecord(parsed.data[1]));
+      if (this.debug) {
+        this.onDebugLog?.('line-pais', `rpc:exception ${method}`, {
+          method,
+          code: classified.code,
+          message: classified.message,
+          isRetryableNumber: classified.isRetryableNumber,
+          hasCaptcha: Boolean(classified.captchaUrl),
+        });
+      }
+      throw classified;
+    }
+
+    if (this.debug) {
+      this.onDebugLog?.('line-pais', `rpc:ok ${method}`, { method });
     }
 
     return parsed.data[0];

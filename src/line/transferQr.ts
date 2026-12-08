@@ -11,6 +11,7 @@ import {
 import {
   type ILineClient,
   type ILineClientFactory,
+  type LineDebugLogger,
   classifyLineError,
   resolvePinnedDevice,
 } from './types.js';
@@ -57,6 +58,8 @@ export interface TransferQrServiceDeps {
   defaultRefreshIntervalMs?: number;
   defaultMaxDurationMs?: number;
   proxyUrl?: string;
+  debug?: boolean;
+  onDebugLog?: LineDebugLogger;
   generateQrBuffer?: (url: string) => Promise<Buffer>;
   sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
 }
@@ -139,6 +142,8 @@ export class TransferQrService {
   private readonly defaultRefreshIntervalMs: number;
   private readonly defaultMaxDurationMs: number;
   private readonly proxyUrl?: string;
+  private readonly debug: boolean;
+  private readonly onDebugLog?: LineDebugLogger;
   private readonly generateQrBuffer: (url: string) => Promise<Buffer>;
   private readonly sleepFn: (ms: number, signal: AbortSignal) => Promise<void>;
   private readonly activeTransfers = new Map<string, ActiveTransferHandle>();
@@ -153,6 +158,8 @@ export class TransferQrService {
     this.defaultRefreshIntervalMs = Math.max(100, deps.defaultRefreshIntervalMs ?? 13_000);
     this.defaultMaxDurationMs = Math.max(1000, deps.defaultMaxDurationMs ?? 300_000);
     this.proxyUrl = deps.proxyUrl;
+    this.debug = deps.debug ?? false;
+    this.onDebugLog = deps.onDebugLog;
     this.generateQrBuffer = deps.generateQrBuffer ?? defaultGenerateQrBuffer;
     this.sleepFn = deps.sleep ?? defaultAbortableSleep;
   }
@@ -230,9 +237,16 @@ export class TransferQrService {
       authToken,
       device,
       proxyUrl: this.proxyUrl,
+      debug: this.debug,
     });
     try {
       const qr = await client.requestEasyTransferQr();
+      if (this.debug) {
+        this.onDebugLog?.('line-transfer-qr', 'initial_qr_issued', {
+          sessionUuid: session.uuid,
+          sessionId: qr.sessionId ?? null,
+        });
+      }
       return { client, url: qr.url };
     } catch (err) {
       await client.disconnect().catch((disconnectErr) => {

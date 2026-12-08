@@ -11,6 +11,7 @@ import { SendThrottler, TokenBucketLimiter } from './rateLimit.js';
 import type { ResponderCache } from './responder.js';
 import {
   type ILineClient,
+  type LineDebugLogger,
   type LineMessage,
   type LineOperation,
   LineOpType,
@@ -25,6 +26,8 @@ export interface SessionRunnerConfig {
   maxBackoffMs?: number;
   selfMessageTtlMs?: number;
   fetchOpsCount?: number;
+  debug?: boolean;
+  onDebugLog?: LineDebugLogger;
   now?: () => number;
   sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
 }
@@ -109,6 +112,9 @@ export class SessionRunner {
   private loopPromise: Promise<void> | null = null;
   private unsubTokenUpdate: (() => void) | null = null;
   private unsubDisconnect: (() => void) | null = null;
+  private unsubClientLog: (() => void) | null = null;
+  private readonly debug: boolean;
+  private readonly onDebugLog?: LineDebugLogger;
   private stopped = true;
   private inLoop = false;
 
@@ -130,6 +136,8 @@ export class SessionRunner {
     this.maxBackoffMs = Math.max(this.initialBackoffMs, deps.config?.maxBackoffMs ?? 60_000);
     this.selfMessageTtlMs = Math.max(1000, deps.config?.selfMessageTtlMs ?? 300_000);
     this.fetchOpsCount = Math.max(1, deps.config?.fetchOpsCount ?? 100);
+    this.debug = deps.config?.debug ?? false;
+    this.onDebugLog = deps.config?.onDebugLog;
     this.floodLimiter =
       deps.floodLimiter ??
       new TokenBucketLimiter({
@@ -207,10 +215,24 @@ export class SessionRunner {
     if (this.client.onDisconnect) {
       this.unsubDisconnect = this.client.onDisconnect((reason) => {
         if (!this.stopped) {
+          this.emitDebug('runner_disconnect', { reason });
           this.handleFatalFailure('expired', new Error(`Disconnected: ${reason}`));
         }
       });
     }
+
+    if (this.debug && this.client.onLog) {
+      this.unsubClientLog = this.client.onLog((entry) => {
+        this.emitDebug(`linejs:${entry.type}`, { data: entry.data });
+      });
+    }
+
+    this.emitDebug('runner_started', {
+      groupId: this.session.group_id,
+      type: this.session.type,
+      device: this.session.device,
+      lastOpRevision: this.lastOpRevision,
+    });
 
     this.loopPromise = this.runLoop().catch((err) => {
       this.errorsCount++;
@@ -235,13 +257,26 @@ export class SessionRunner {
     }
   }
 
+  private emitDebug(event: string, meta?: Record<string, unknown>): void {
+    if (!this.debug) {
+      return;
+    }
+    this.onDebugLog?.('line-runner', `${event} (${this.session.uuid.slice(0, 8)})`, {
+      sessionUuid: this.session.uuid,
+      ...meta,
+    });
+  }
+
   private async teardown(notifyStopped: boolean): Promise<void> {
+    this.emitDebug('runner_stopping', { notifyStopped });
     this.stopped = true;
     this.abortController?.abort();
     this.unsubTokenUpdate?.();
     this.unsubTokenUpdate = null;
     this.unsubDisconnect?.();
     this.unsubDisconnect = null;
+    this.unsubClientLog?.();
+    this.unsubClientLog = null;
     try {
       await this.client.disconnect();
     } catch (err) {
@@ -316,6 +351,11 @@ export class SessionRunner {
           }
 
           const delayMs = this.computeBackoffMs(this.consecutiveErrors);
+          this.emitDebug('poll_transient_error', {
+            consecutiveErrors: this.consecutiveErrors,
+            delayMs,
+            error: err instanceof Error ? err.message : String(err),
+          });
           const signal = this.abortController?.signal;
           if (!signal || signal.aborted) {
             break;
@@ -355,6 +395,11 @@ export class SessionRunner {
     }
 
     if (maxRevision > this.lastOpRevision) {
+      this.emitDebug('poll_revision_advanced', {
+        previousRevision: this.lastOpRevision,
+        nextRevision: maxRevision,
+        opsCount: ops.length,
+      });
       this.lastOpRevision = maxRevision;
       this.deps.sessionsRepo.updateLastOpRevision(this.session.uuid, maxRevision);
       this.session = {
@@ -438,6 +483,16 @@ export class SessionRunner {
       throttler: this.sendThrottler,
       recordSentMessageId: (id) => this.recordSentMessageId(id),
     });
+
+    if (this.debug) {
+      this.emitDebug(handled ? 'command_handled' : 'command_ignored', {
+        revision: op.revision,
+        opType,
+        chatMid,
+        senderMid,
+        command: msg.text.split(/\s+/)[0],
+      });
+    }
 
     if (handled) {
       this.commandsHandled++;

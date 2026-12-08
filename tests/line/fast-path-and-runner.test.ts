@@ -34,6 +34,8 @@ describe('LINE fast-path, SessionRunner, backoff, and authtoken persistence', ()
     selfMessageTtlMs?: number;
     now?: () => number;
     sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
+    debug?: boolean;
+    onDebugLog?: (scope: string, message: string, meta?: Record<string, unknown>) => void;
   } = {}) {
     const ctx = createTestContext();
     openDbs.push(ctx.db);
@@ -87,6 +89,8 @@ describe('LINE fast-path, SessionRunner, backoff, and authtoken persistence', ()
         initialBackoffMs: options.initialBackoffMs ?? 1000,
         maxBackoffMs: options.maxBackoffMs ?? 60_000,
         selfMessageTtlMs: options.selfMessageTtlMs ?? 300_000,
+        debug: options.debug,
+        onDebugLog: options.onDebugLog,
         now: options.now,
         sleep: options.sleep,
       },
@@ -291,5 +295,43 @@ describe('LINE fast-path, SessionRunner, backoff, and authtoken persistence', ()
     const updatedB = envB.ctx.sessionsRepo.getSession('sess-1');
     expect(updatedB?.status).toBe('active');
     expect(decryptSecret(updatedB?.auth_token_enc ?? '', envB.ctx.masterKey)).toBe('rotated-token-v2');
+  });
+
+  it('emits LINE debug logs and forwards linejs internal log events when debug mode is enabled', async () => {
+    const debugLogs: Array<{ scope: string; message: string; meta?: Record<string, unknown> }> = [];
+    const env = setupRunnerEnv({
+      debug: true,
+      onDebugLog: (scope, message, meta) => {
+        debugLogs.push({ scope, message, meta });
+      },
+    });
+
+    let polls = 0;
+    env.client.setFetchOpsHandler(async () => {
+      polls++;
+      if (polls === 1) {
+        env.client.emitLog('request', { method: 'sync', revision: 0 });
+        return [
+          {
+            revision: 1,
+            type: LineOpType.RECEIVE_MESSAGE,
+            message: { id: 'm_dbg', from: 'u_user', to: 'c_room_1', text: '/hi' },
+          },
+        ];
+      }
+      await env.runner.stop();
+      return [];
+    });
+
+    env.runner.start();
+    await vi.waitFor(() => {
+      expect(env.client.sentMessages).toHaveLength(1);
+    });
+    await env.runner.stop();
+
+    expect(debugLogs.some((l) => l.message.includes('runner_started'))).toBe(true);
+    expect(debugLogs.some((l) => l.message.includes('linejs:request'))).toBe(true);
+    expect(debugLogs.some((l) => l.message.includes('command_handled'))).toBe(true);
+    expect(debugLogs.some((l) => l.message.includes('runner_stopping'))).toBe(true);
   });
 });

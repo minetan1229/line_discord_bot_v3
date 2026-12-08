@@ -65,16 +65,20 @@ export class BackgroundScheduler {
     }, this.subscriptionCheckIntervalMs);
     subscriptionTimer.unref();
 
-    const purgeTimer = setInterval(() => {
-      try {
-        this.purgeOldAuditLogs();
-      } catch (err) {
-        this.onError?.('purgeOldAuditLogs', err);
-      }
-    }, this.auditPurgeIntervalMs);
-    purgeTimer.unref();
+    if (this.auditMaxAgeDays > 0) {
+      const purgeTimer = setInterval(() => {
+        try {
+          this.purgeOldAuditLogs();
+        } catch (err) {
+          this.onError?.('purgeOldAuditLogs', err);
+        }
+      }, this.auditPurgeIntervalMs);
+      purgeTimer.unref();
+      this.timers = [reservationTimer, subscriptionTimer, purgeTimer];
+      return;
+    }
 
-    this.timers = [reservationTimer, subscriptionTimer, purgeTimer];
+    this.timers = [reservationTimer, subscriptionTimer];
   }
 
   stop(): void {
@@ -129,6 +133,9 @@ export class BackgroundScheduler {
   }
 
   purgeOldAuditLogs(): number {
+    if (this.auditMaxAgeDays <= 0) {
+      return 0;
+    }
     const deleted = this.auditLogsRepo.purgeOlderThan({
       maxAgeDays: this.auditMaxAgeDays,
       now: this.now(),

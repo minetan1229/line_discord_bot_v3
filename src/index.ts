@@ -1,7 +1,13 @@
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { type Client, Events } from 'discord.js';
-import { type AppConfig, loadConfig, type LoadConfigOptions } from './config/index.js';
+import {
+  type AppConfig,
+  type AppLogger,
+  createAppLogger,
+  loadConfig,
+  type LoadConfigOptions,
+} from './config/index.js';
 import {
   AuditLogsRepository,
   backupDatabase,
@@ -80,7 +86,11 @@ export interface AppInstance {
   stop: () => Promise<void>;
 }
 
-function buildRepositories(db: SqliteDatabase, masterKey: Buffer): DiscordRepositories {
+function buildRepositories(
+  db: SqliteDatabase,
+  masterKey: Buffer,
+  logger: AppLogger,
+): DiscordRepositories {
   return {
     settingsRepo: new SettingsRepository(db, masterKey),
     permissionsRepo: new PermissionsRepository(db),
@@ -88,9 +98,28 @@ function buildRepositories(db: SqliteDatabase, masterKey: Buffer): DiscordReposi
     sessionsRepo: new SessionsRepository(db),
     productsRepo: new ProductsRepository(db),
     ordersRepo: new OrdersRepository(db),
-    paypayLogsRepo: new PayPayLogsRepository(db),
+    paypayLogsRepo: new PayPayLogsRepository(db, {
+      onRecord: (record) => {
+        logger.info('paypay-log', `${record.action} (${record.status}) ${record.amount_jpy} JPY`, {
+          logId: record.log_id,
+          orderId: record.order_id,
+          actorDiscordId: record.actor_discord_id,
+          targetDiscordId: record.target_discord_id,
+          detail: record.detail,
+        });
+      },
+    }),
     subscriptionsRepo: new SubscriptionsRepository(db),
-    auditLogsRepo: new AuditLogsRepository(db),
+    auditLogsRepo: new AuditLogsRepository(db, {
+      onRecord: (record) => {
+        logger.info(`audit:${record.category}`, `${record.event}: ${record.summary}`, {
+          auditId: record.audit_id,
+          actorDiscordId: record.actor_discord_id,
+          targetId: record.target_id,
+          metaJson: record.meta_json,
+        });
+      },
+    }),
   };
 }
 
@@ -124,8 +153,28 @@ export function createApp(options: CreateAppOptions = {}): AppInstance {
   let db = openDatabase(initialConfig.dbPath);
 
   const now = options.now ?? (() => Date.now());
-  const lineClientFactory = options.lineClientFactory ?? new LineJsClientFactory();
-  const lineRegistrar = options.lineRegistrar ?? new LineJsRegistrar();
+  const logger = createAppLogger({
+    logDir: initialConfig.logDir,
+    fileEnabled: initialConfig.logToFile,
+    consoleEnabled: initialConfig.logToConsole,
+    debugEnabled: initialConfig.lineDebug,
+    now,
+  });
+  const onDebugLog = (scope: string, message: string, meta?: Record<string, unknown>) => {
+    logger.debug(scope, message, meta);
+  };
+  const lineClientFactory =
+    options.lineClientFactory ??
+    new LineJsClientFactory({
+      debug: initialConfig.lineDebug,
+      onDebugLog,
+    });
+  const lineRegistrar =
+    options.lineRegistrar ??
+    new LineJsRegistrar({
+      debug: initialConfig.lineDebug,
+      onDebugLog,
+    });
   const paypayClient = options.paypayClient ?? new PayPayMobileClient();
   const fivesimClientFactory =
     options.fivesimClientFactory ?? ((apiKey: string) => new FivesimClient({ apiKey }));
@@ -135,7 +184,7 @@ export function createApp(options: CreateAppOptions = {}): AppInstance {
 
   const buildRuntime = (targetDb: SqliteDatabase): AppRuntime => {
     const cfg = loadConfig({ ...baseLoadOpts, db: targetDb });
-    const repos = buildRepositories(targetDb, cfg.masterKey);
+    const repos = buildRepositories(targetDb, cfg.masterKey, logger);
 
     if (cfg.initialAdminId) {
       repos.permissionsRepo.seedInitialAdmin(cfg.initialAdminId, now());
@@ -186,6 +235,8 @@ export function createApp(options: CreateAppOptions = {}): AppInstance {
       sessionsRepo: repos.sessionsRepo,
       groupsRepo: repos.groupsRepo,
       auditLogsRepo: repos.auditLogsRepo,
+      debug: cfg.lineDebug,
+      onDebugLog,
     });
 
     const transferQrService = new TransferQrService({
@@ -195,6 +246,8 @@ export function createApp(options: CreateAppOptions = {}): AppInstance {
       ordersRepo: repos.ordersRepo,
       sessionsRepo: repos.sessionsRepo,
       auditLogsRepo: repos.auditLogsRepo,
+      debug: cfg.lineDebug,
+      onDebugLog,
     });
 
     const makeBotDeps = (): DiscordBotDeps => ({
@@ -266,6 +319,7 @@ export function createApp(options: CreateAppOptions = {}): AppInstance {
       subscriptionsRepo: repos.subscriptionsRepo,
       auditLogsRepo: repos.auditLogsRepo,
       sessionManager,
+      auditMaxAgeDays: cfg.auditMaxAgeDays,
       now,
       onError: (taskName, err) => {
         repos.auditLogsRepo.record({

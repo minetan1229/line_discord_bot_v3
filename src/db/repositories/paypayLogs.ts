@@ -35,11 +35,17 @@ const LOG_COLUMNS = `
   target_discord_id, actor_discord_id, status, detail, created_at
 `;
 
+export interface PayPayLogsRepositoryOptions {
+  onRecord?: (record: PayPayLogRecord) => void;
+}
+
 export class PayPayLogsRepository {
   private readonly db: SqliteDatabase;
+  private readonly onRecord?: (record: PayPayLogRecord) => void;
 
-  constructor(db: SqliteDatabase) {
+  constructor(db: SqliteDatabase, options: PayPayLogsRepositoryOptions = {}) {
     this.db = db;
+    this.onRecord = options.onRecord;
   }
 
   recordLog(input: RecordPayPayLogInput): PayPayLogRecord {
@@ -70,6 +76,7 @@ export class PayPayLogsRepository {
     if (!created) {
       throw new Error(`Failed to load created paypay_log ${logId}`);
     }
+    this.onRecord?.(created);
     return created;
   }
 

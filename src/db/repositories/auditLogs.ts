@@ -41,11 +41,17 @@ const AUDIT_COLUMNS = `
   target_id, summary, meta_json, created_at
 `;
 
+export interface AuditLogsRepositoryOptions {
+  onRecord?: (record: AuditLogRecord) => void;
+}
+
 export class AuditLogsRepository {
   private readonly db: SqliteDatabase;
+  private readonly onRecord?: (record: AuditLogRecord) => void;
 
-  constructor(db: SqliteDatabase) {
+  constructor(db: SqliteDatabase, options: AuditLogsRepositoryOptions = {}) {
     this.db = db;
+    this.onRecord = options.onRecord;
   }
 
   record(input: RecordAuditLogInput): AuditLogRecord {
@@ -83,6 +89,7 @@ export class AuditLogsRepository {
     if (!created) {
       throw new Error(`Failed to load created audit_log ${auditId}`);
     }
+    this.onRecord?.(created);
     return created;
   }
 

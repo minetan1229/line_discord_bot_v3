@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import path from 'node:path';
 import dotenv from 'dotenv';
 import { validateMasterKey } from '../crypto/index.js';
 import type { SqliteDatabase } from '../db/database.js';
@@ -11,6 +12,12 @@ export interface AppConfig {
   initialAdminId: string | null;
   dbPath: string;
   backupDir: string;
+  logDir: string;
+  logKeepAll: boolean;
+  auditMaxAgeDays: number;
+  lineDebug: boolean;
+  logToFile: boolean;
+  logToConsole: boolean;
   defaultLinePassword: string;
   lineRegisterProxyUrl: string | null;
   fivesimApiKey: string | null;
@@ -34,6 +41,28 @@ function nonEmpty(value: string | undefined | null): string | null {
   }
   const trimmed = value.trim();
   return trimmed.length > 0 ? trimmed : null;
+}
+
+function parseBoolFlag(value: string | undefined, defaultValue: boolean): boolean {
+  if (typeof value !== 'string') {
+    return defaultValue;
+  }
+  const lower = value.trim().toLowerCase();
+  if (lower === 'true' || lower === '1' || lower === 'yes') {
+    return true;
+  }
+  if (lower === 'false' || lower === '0' || lower === 'no') {
+    return false;
+  }
+  return defaultValue;
+}
+
+function parseNonNegativeInt(value: string | undefined, fallback: number): number {
+  if (typeof value !== 'string' || value.trim().length === 0) {
+    return fallback;
+  }
+  const parsed = Number.parseInt(value.trim(), 10);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
 }
 
 function resolveEnvMap(options: LoadConfigOptions): NodeJS.ProcessEnv {
@@ -72,13 +101,38 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
   const deliveryChannelId =
     nonEmpty(settings?.get('delivery_channel_id')) ?? nonEmpty(env.DELIVERY_CHANNEL_ID);
 
+  const dbPath = nonEmpty(env.DB_PATH) ?? './data/bot.sqlite';
+  const backupDir = nonEmpty(env.BACKUP_DIR) ?? './data/backups';
+  const defaultLogDir =
+    dbPath === ':memory:' || dbPath.startsWith('file:')
+      ? './data/logs'
+      : path.join(path.dirname(dbPath), 'logs');
+  const logDir = nonEmpty(env.LOG_DIR) ?? defaultLogDir;
+  const logKeepAll = parseBoolFlag(env.LOG_KEEP_ALL, true);
+  const auditMaxAgeDays = parseNonNegativeInt(
+    env.AUDIT_MAX_AGE_DAYS,
+    logKeepAll ? 0 : 90,
+  );
+  const lineDebug = parseBoolFlag(env.LINE_DEBUG, true);
+  const logToFile = parseBoolFlag(env.LOG_TO_FILE, true);
+  const logToConsole = parseBoolFlag(
+    env.LOG_TO_CONSOLE,
+    !(Boolean(env.VITEST) || Boolean(process.env.VITEST)),
+  );
+
   return {
     masterKey,
     discordToken: (env.DISCORD_TOKEN ?? '').trim(),
     discordClientId: (env.DISCORD_CLIENT_ID ?? '').trim(),
     initialAdminId: nonEmpty(env.INITIAL_ADMIN_ID),
-    dbPath: nonEmpty(env.DB_PATH) ?? './data/bot.sqlite',
-    backupDir: nonEmpty(env.BACKUP_DIR) ?? './data/backups',
+    dbPath,
+    backupDir,
+    logDir,
+    logKeepAll,
+    auditMaxAgeDays,
+    lineDebug,
+    logToFile,
+    logToConsole,
     defaultLinePassword: nonEmpty(env.DEFAULT_LINE_PASSWORD) ?? 'Hexhex1758',
     lineRegisterProxyUrl: nonEmpty(env.LINE_REGISTER_PROXY_URL),
     fivesimApiKey,

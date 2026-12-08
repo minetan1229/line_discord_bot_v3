@@ -15,6 +15,7 @@ import { SessionRunner, type SessionRunnerConfig } from './runner.js';
 import {
   type ILineClient,
   type ILineClientFactory,
+  type LineDebugLogger,
   type LoginWithEmailSessionOptions,
   type LoginWithQrSessionOptions,
   type LoginWithTokenSessionOptions,
@@ -35,6 +36,8 @@ export interface SessionManagerDeps {
   floodLimiter?: TokenBucketLimiter;
   proxyUrl?: string;
   runnerConfig?: SessionRunnerConfig;
+  debug?: boolean;
+  onDebugLog?: LineDebugLogger;
 }
 
 export class SessionManager {
@@ -49,6 +52,8 @@ export class SessionManager {
   private readonly floodLimiter: TokenBucketLimiter;
   private readonly proxyUrl?: string;
   private readonly runnerConfig?: SessionRunnerConfig;
+  private readonly debug: boolean;
+  private readonly onDebugLog?: LineDebugLogger;
   private readonly runners = new Map<string, SessionRunner>();
 
   constructor(deps: SessionManagerDeps) {
@@ -75,7 +80,13 @@ export class SessionManager {
         entryTtlMs: 60_000,
       });
     this.proxyUrl = deps.proxyUrl;
-    this.runnerConfig = deps.runnerConfig;
+    this.debug = deps.debug ?? deps.runnerConfig?.debug ?? false;
+    this.onDebugLog = deps.onDebugLog ?? deps.runnerConfig?.onDebugLog;
+    this.runnerConfig = {
+      ...deps.runnerConfig,
+      debug: this.debug,
+      onDebugLog: this.onDebugLog,
+    };
   }
 
   getResponderCache(): ResponderCache {
@@ -151,6 +162,7 @@ export class SessionManager {
         authToken,
         device,
         proxyUrl: this.proxyUrl,
+        debug: this.debug,
       });
       this.updateLoginTimestamps(uuid, client);
       const latestSession = this.sessionsRepo.getSession(uuid) ?? session;
@@ -291,6 +303,7 @@ export class SessionManager {
       authToken: options.authToken,
       device,
       proxyUrl: this.proxyUrl,
+      debug: this.debug,
     });
     return this.finalizeNewLogin(client, options, options.authToken, null);
   }
@@ -303,6 +316,7 @@ export class SessionManager {
       onQrUrl: options.onQrUrl,
       onPincode: options.onPincode,
       proxyUrl: this.proxyUrl,
+      debug: this.debug,
     });
     return this.finalizeNewLogin(client, options, client.authToken ?? '', null);
   }
@@ -317,6 +331,7 @@ export class SessionManager {
       pincode: options.pincode,
       onPincode: options.onPincode,
       proxyUrl: this.proxyUrl,
+      debug: this.debug,
     });
     const passwordEnc = encryptSecret(options.password, this.masterKey);
     return this.finalizeNewLogin(client, options, client.authToken ?? '', passwordEnc);

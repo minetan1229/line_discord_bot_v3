@@ -48,6 +48,7 @@ export class MockLineClient implements ILineClient {
   private easyTransferHandler?: () => Promise<EasyTransferQrResult>;
   private authTokenListeners = new Set<(token: string) => void | Promise<void>>();
   private disconnectListeners = new Set<(reason: string) => void>();
+  private logListeners = new Set<(entry: { type: string; data: unknown }) => void>();
   private msgSeq = 0;
 
   constructor(options: { mid?: string | null; displayName?: string | null; authToken?: string | null } = {}) {
@@ -78,6 +79,12 @@ export class MockLineClient implements ILineClient {
   emitDisconnect(reason: string = 'session_ended'): void {
     for (const listener of this.disconnectListeners) {
       listener(reason);
+    }
+  }
+
+  emitLog(type: string, data: unknown): void {
+    for (const listener of this.logListeners) {
+      listener({ type, data });
     }
   }
 
@@ -133,6 +140,13 @@ export class MockLineClient implements ILineClient {
     this.disconnectListeners.add(listener);
     return () => {
       this.disconnectListeners.delete(listener);
+    };
+  }
+
+  onLog(listener: (entry: { type: string; data: unknown }) => void): () => void {
+    this.logListeners.add(listener);
+    return () => {
+      this.logListeners.delete(listener);
     };
   }
 

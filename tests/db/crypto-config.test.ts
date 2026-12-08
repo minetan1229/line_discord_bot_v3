@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { loadConfig } from '../../src/config/index.js';
+import { createAppLogger, loadConfig } from '../../src/config/index.js';
 import { decryptSecret, encryptSecret, validateMasterKey } from '../../src/crypto/index.js';
 import { openDatabase, SettingsRepository, type SqliteDatabase } from '../../src/db/index.js';
 
@@ -154,6 +154,38 @@ describe('crypto and config', () => {
     expect(overriddenConfig.auditChannelId).toBe('db-audit');
     expect(overriddenConfig.shopChannelId).toBe('db-shop');
     expect(overriddenConfig.deliveryChannelId).toBe('db-delivery');
+    expect(overriddenConfig.logKeepAll).toBe(true);
+    expect(overriddenConfig.auditMaxAgeDays).toBe(0);
+    expect(overriddenConfig.lineDebug).toBe(true);
     expect(fs.readFileSync(envPath, 'utf8')).toBe(envContent);
+  });
+
+  it('writes daily log files via AppLogger and redacts sensitive fields', () => {
+    const tmpDir = makeTempDir();
+    const logDir = path.join(tmpDir, 'logs');
+    const fixedNow = Date.UTC(2026, 11, 8, 1, 2, 3);
+    const logger = createAppLogger({
+      logDir,
+      fileEnabled: true,
+      consoleEnabled: false,
+      debugEnabled: true,
+      now: () => fixedNow,
+    });
+
+    logger.debug('linejs', 'loginWithAuthToken', {
+      mid: 'u1234',
+      authToken: 'raw-line-token-should-redact',
+      password: 'raw-password-should-redact',
+    });
+    logger.info('audit:startup', 'app_started', { ok: true });
+
+    const logFile = path.join(logDir, 'bot-2026-12-08.log');
+    expect(fs.existsSync(logFile)).toBe(true);
+    const content = fs.readFileSync(logFile, 'utf8');
+    expect(content).toContain('[DEBUG] [linejs] loginWithAuthToken');
+    expect(content).toContain('[INFO] [audit:startup] app_started');
+    expect(content).toContain('[REDACTED]');
+    expect(content).not.toContain('raw-line-token-should-redact');
+    expect(content).not.toContain('raw-password-should-redact');
   });
 });

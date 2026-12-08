@@ -12,6 +12,8 @@ import type {
   EasyTransferQrResult,
   ILineClient,
   ILineClientFactory,
+  LineDebugLogEntry,
+  LineDebugLogger,
   LineOperation,
   LoginWithEmailOptions,
   LoginWithQrOptions,
@@ -207,6 +209,16 @@ export class LineJsClient implements ILineClient {
     };
   }
 
+  onLog(listener: (entry: LineDebugLogEntry) => void): () => void {
+    const handler = (entry: { type: string; data: unknown }) => {
+      listener({ type: entry.type, data: entry.data });
+    };
+    this.client.base.on('log', handler);
+    return () => {
+      this.client.base.off('log', handler);
+    };
+  }
+
   async sendChatChecked(chatMid: string, lastMessageId: string): Promise<void> {
     const seq = await this.client.base.getReqseq();
     await this.client.base.talk.sendChatChecked({
@@ -217,17 +229,70 @@ export class LineJsClient implements ILineClient {
   }
 }
 
+export interface LineJsClientFactoryOptions {
+  debug?: boolean;
+  onDebugLog?: LineDebugLogger;
+}
+
 export class LineJsClientFactory implements ILineClientFactory {
+  private readonly debug: boolean;
+  private readonly onDebugLog?: LineDebugLogger;
+
+  constructor(options: LineJsClientFactoryOptions = {}) {
+    this.debug = options.debug ?? false;
+    this.onDebugLog = options.onDebugLog;
+  }
+
+  private wrapClient(
+    client: Client,
+    device: string,
+    debugOverride?: boolean,
+    onLogOverride?: (entry: LineDebugLogEntry) => void,
+  ): LineJsClient {
+    const wrapped = new LineJsClient(client);
+    const debugActive = debugOverride ?? this.debug;
+    if (debugActive) {
+      wrapped.onLog((entry) => {
+        onLogOverride?.(entry);
+        this.onDebugLog?.('linejs', entry.type, {
+          device,
+          mid: wrapped.mid,
+          data: entry.data,
+        });
+      });
+    }
+    return wrapped;
+  }
+
   async loginWithAuthToken(options: LoginWithTokenOptions): Promise<ILineClient> {
+    if (options.debug ?? this.debug) {
+      this.onDebugLog?.('linejs', 'loginWithAuthToken:start', {
+        device: options.device,
+        hasProxy: Boolean(options.proxyUrl),
+      });
+    }
     const fetchFn = await createProxyFetch(options.proxyUrl);
     const client = await linejsLoginWithAuthToken(options.authToken, {
       device: options.device,
       fetch: fetchFn,
     });
-    return new LineJsClient(client);
+    const wrapped = this.wrapClient(client, options.device, options.debug, options.onLog);
+    if (options.debug ?? this.debug) {
+      this.onDebugLog?.('linejs', 'loginWithAuthToken:ready', {
+        device: options.device,
+        mid: wrapped.mid,
+      });
+    }
+    return wrapped;
   }
 
   async loginWithQr(options: LoginWithQrOptions): Promise<ILineClient> {
+    if (options.debug ?? this.debug) {
+      this.onDebugLog?.('linejs', 'loginWithQr:start', {
+        device: options.device,
+        hasProxy: Boolean(options.proxyUrl),
+      });
+    }
     const fetchFn = await createProxyFetch(options.proxyUrl);
     const client = await linejsLoginWithQR(
       {
@@ -239,10 +304,16 @@ export class LineJsClientFactory implements ILineClientFactory {
         fetch: fetchFn,
       }
     );
-    return new LineJsClient(client);
+    return this.wrapClient(client, options.device, options.debug, options.onLog);
   }
 
   async loginWithEmail(options: LoginWithEmailOptions): Promise<ILineClient> {
+    if (options.debug ?? this.debug) {
+      this.onDebugLog?.('linejs', 'loginWithEmail:start', {
+        device: options.device,
+        hasProxy: Boolean(options.proxyUrl),
+      });
+    }
     const fetchFn = await createProxyFetch(options.proxyUrl);
     const client = await linejsLoginWithPassword(
       {
@@ -256,6 +327,6 @@ export class LineJsClientFactory implements ILineClientFactory {
         fetch: fetchFn,
       }
     );
-    return new LineJsClient(client);
+    return this.wrapClient(client, options.device, options.debug, options.onLog);
   }
 }
