@@ -4,6 +4,7 @@ import {
   createDecipheriv,
   publicEncrypt,
   randomBytes,
+  randomInt,
   randomUUID,
 } from 'node:crypto';
 import { BaseClient } from '@evex-dev/linejs/base';
@@ -60,29 +61,70 @@ export const ANDROID_REGISTRATION_PROFILES: readonly AndroidHeaderProfile[] = [
   },
   {
     deviceModel: 'Pixel 8',
-    xLineApplication: 'ANDROID\t26.11.0\tAndroid OS\t15',
+    xLineApplication: 'ANDROID\t26.11.0\tAndroid OS\t16',
     userAgent: 'Line/26.11.0',
-    xLal: 'en_US',
+    xLal: 'ja_JP',
   },
   {
     deviceModel: 'SM-S918B',
-    xLineApplication: 'ANDROID\t26.11.0\tAndroid OS\t14',
+    xLineApplication: 'ANDROID\t26.11.0\tAndroid OS\t16',
     userAgent: 'Line/26.11.0',
-    xLal: 'zh_HK',
+    xLal: 'ja_JP',
   },
   {
     deviceModel: 'XQ-DQ72',
-    xLineApplication: 'ANDROID\t26.10.2\tAndroid OS\t15',
-    userAgent: 'Line/26.10.2',
+    xLineApplication: 'ANDROID\t26.11.0\tAndroid OS\t16',
+    userAgent: 'Line/26.11.0',
     xLal: 'ja_JP',
   },
   {
     deviceModel: 'CPH2449',
-    xLineApplication: 'ANDROID\t26.10.1\tAndroid OS\t14',
-    userAgent: 'Line/26.10.1',
-    xLal: 'zh_HK',
+    xLineApplication: 'ANDROID\t26.11.0\tAndroid OS\t16',
+    userAgent: 'Line/26.11.0',
+    xLal: 'ja_JP',
   },
 ];
+
+function isReservedIpv4FirstOctet(first: number, second: number): boolean {
+  if (first === 0 || first === 10 || first === 127 || first >= 224) {
+    return true;
+  }
+  if (first === 100 && second >= 64 && second <= 127) {
+    return true;
+  }
+  if (first === 169 && second === 254) {
+    return true;
+  }
+  if (first === 172 && second >= 16 && second <= 31) {
+    return true;
+  }
+  if (first === 192 && second === 168) {
+    return true;
+  }
+  return false;
+}
+
+export function generateRandomPublicIp(): string {
+  while (true) {
+    const o1 = randomInt(1, 224);
+    const o2 = randomInt(0, 256);
+    if (isReservedIpv4FirstOctet(o1, o2)) {
+      continue;
+    }
+    const o3 = randomInt(0, 256);
+    const o4 = randomInt(1, 255);
+    return `${o1}.${o2}.${o3}.${o4}`;
+  }
+}
+
+export function buildIpRotationHeaders(ip: string = generateRandomPublicIp()): Record<string, string> {
+  return {
+    'x-forwarded-for': ip,
+    'x-real-ip': ip,
+    'x-client-ip': ip,
+    'true-client-ip': ip,
+  };
+}
 
 const THRIFT_APP_EXCEPTION_NAMES = new Map<number, string>([
   [0, 'UNKNOWN'],

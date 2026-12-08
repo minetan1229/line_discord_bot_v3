@@ -6,7 +6,11 @@ import { AuditLogsRepository } from '../db/repositories/auditLogs.js';
 import { SessionsRepository } from '../db/repositories/sessions.js';
 import { FivesimClient, extractSmsCode } from './client.js';
 import { generateHexDisplayName } from './password.js';
-import { ANDROID_REGISTRATION_PROFILES, LineJsRegistrar } from './registrar.js';
+import {
+  ANDROID_REGISTRATION_PROFILES,
+  buildIpRotationHeaders,
+  LineJsRegistrar,
+} from './registrar.js';
 import {
   FIVESIM_DEFAULT_OPERATOR,
   FIVESIM_DEFAULT_PRODUCT,
@@ -303,6 +307,7 @@ export class LineRegistrationService {
           ? options.headerProfiles
           : ANDROID_REGISTRATION_PROFILES;
       const rotateHeaders = options.rotateHeaders !== false;
+      const rotateIpHeaders = options.rotateIpHeaders !== false;
       const baseCursor = this.rotationCursor;
       this.rotationCursor = (this.rotationCursor + 1) % 1_000_000;
       const timeoutMs = options.timeoutMs ?? this.defaultTimeoutMs;
@@ -322,6 +327,12 @@ export class LineRegistrationService {
         const headerProfile: AndroidHeaderProfile = rotateHeaders
           ? headerProfiles[attemptIndex % headerProfiles.length]
           : headerProfiles[0];
+        const ipHeaders = rotateIpHeaders ? buildIpRotationHeaders() : undefined;
+        const extraHeaders =
+          ipHeaders || options.extraHeaders
+            ? { ...ipHeaders, ...options.extraHeaders }
+            : undefined;
+        const forwardedIp = extraHeaders?.['x-forwarded-for'] ?? null;
         const transportSessionId = `reg-${attempt}-${randomUUID()}`;
         const displayName = options.displayName?.trim() || generateHexDisplayName();
         const order = await client.buyActivationNumber(operator, product);
@@ -339,7 +350,7 @@ export class LineRegistrationService {
               xLineApplication: headerProfile.xLineApplication,
               userAgent: headerProfile.userAgent,
               xLal: headerProfile.xLal,
-              extraHeaders: options.extraHeaders,
+              extraHeaders,
               transportSessionId,
             });
           } catch (startErr) {
@@ -386,6 +397,7 @@ export class LineRegistrationService {
                     attempt: attempt + 1,
                     maxAttempts,
                     proxyUsed: proxyUrl,
+                    forwardedIp,
                     deviceModel: headerProfile.deviceModel,
                   },
                 });
@@ -476,6 +488,7 @@ export class LineRegistrationService {
               device: sessionDevice,
               deviceModel: headerProfile.deviceModel,
               xLineApplication: headerProfile.xLineApplication,
+              forwardedIp,
               mid: registration.mid,
               attempts: attempt + 1,
               proxyConfigured: Boolean(proxyUrl),

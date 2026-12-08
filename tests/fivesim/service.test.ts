@@ -303,6 +303,7 @@ describe('LineRegistrationService', () => {
       xLineApplication?: string;
       userAgent?: string;
       xLal?: string;
+      extraHeaders?: Record<string, string>;
       transportSessionId?: string;
     }> = [];
     let buyCount = 0;
@@ -365,6 +366,7 @@ describe('LineRegistrationService', () => {
           xLineApplication: input.xLineApplication,
           userAgent: input.userAgent,
           xLal: input.xLal,
+          extraHeaders: input.extraHeaders,
           transportSessionId: input.transportSessionId,
         });
         return {
@@ -438,7 +440,19 @@ describe('LineRegistrationService', () => {
     expect(seenInputs[0].proxyUrl).toBe('http://proxy-a:8080');
     expect(seenInputs[1].proxyUrl).toBe('http://proxy-b:8080');
     expect(seenInputs[0].deviceModel).not.toBe(seenInputs[1].deviceModel);
-    expect(seenInputs[0].xLineApplication).not.toBe(seenInputs[1].xLineApplication);
+    expect(seenInputs[0].xLineApplication).toBe('ANDROID\t26.11.0\tAndroid OS\t16');
+    expect(seenInputs[1].xLineApplication).toBe('ANDROID\t26.11.0\tAndroid OS\t16');
+    expect(seenInputs[0].extraHeaders?.['x-forwarded-for']).toMatch(/^\d+\.\d+\.\d+\.\d+$/);
+    expect(seenInputs[1].extraHeaders?.['x-forwarded-for']).toMatch(/^\d+\.\d+\.\d+\.\d+$/);
+    expect(seenInputs[0].extraHeaders?.['x-real-ip']).toBe(
+      seenInputs[0].extraHeaders?.['x-forwarded-for'],
+    );
+    expect(seenInputs[1].extraHeaders?.['true-client-ip']).toBe(
+      seenInputs[1].extraHeaders?.['x-forwarded-for'],
+    );
+    expect(seenInputs[0].extraHeaders?.['x-forwarded-for']).not.toBe(
+      seenInputs[1].extraHeaders?.['x-forwarded-for'],
+    );
     expect(seenInputs[0].transportSessionId).not.toBe(seenInputs[1].transportSessionId);
     expect(disposedSessionIds).toEqual([
       seenInputs[0].transportSessionId,

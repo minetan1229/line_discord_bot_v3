@@ -5,12 +5,14 @@ import { describe, expect, it } from 'vitest';
 import {
   LineJsRegistrar,
   LineRegistrationError,
+  buildIpRotationHeaders,
   decodeLegyHeaders,
   decryptLegyAes,
   deriveRegistrationPassword,
   encodeLegyHeaders,
   encryptLegyAes,
   generateHexDisplayName,
+  generateRandomPublicIp,
   normalizeLocalPhoneNumber,
   normalizeRegionCode,
   parseScryptNrp,
@@ -404,5 +406,21 @@ describe('LineJsRegistrar', () => {
     expect(capturedRequests[1].headers['x-lal']).toBe('zh_HK');
     expect(capturedRequests[1].headers['x-forwarded-for']).toBe('203.0.113.9');
     expect(capturedRequests[1].sessionId).toBe('sess-custom-1');
+
+    for (let i = 0; i < 50; i++) {
+      const ip = generateRandomPublicIp();
+      const [o1, o2] = ip.split('.').map(Number);
+      expect(o1).toBeGreaterThanOrEqual(1);
+      expect(o1).toBeLessThan(224);
+      expect(o1).not.toBe(10);
+      expect(o1).not.toBe(127);
+      expect(o1 === 192 && o2 === 168).toBe(false);
+      expect(o1 === 172 && o2 >= 16 && o2 <= 31).toBe(false);
+      const ipHeaders = buildIpRotationHeaders(ip);
+      expect(ipHeaders['x-forwarded-for']).toBe(ip);
+      expect(ipHeaders['x-real-ip']).toBe(ip);
+      expect(ipHeaders['x-client-ip']).toBe(ip);
+      expect(ipHeaders['true-client-ip']).toBe(ip);
+    }
   });
 });

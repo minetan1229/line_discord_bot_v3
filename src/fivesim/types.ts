@@ -287,6 +287,7 @@ export interface RegisterLineAccountOptions {
   headerProfiles?: AndroidHeaderProfile[];
   extraHeaders?: Record<string, string>;
   rotateHeaders?: boolean;
+  rotateIpHeaders?: boolean;
   timeoutMs?: number;
   pollIntervalMs?: number;
   maxRetries?: number;
