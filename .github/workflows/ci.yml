@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+    branches:
+      - main
+      - master
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run harness audit
+        run: node tools/verify-all.mjs
+
+      - name: Install dependencies
+        if: hashFiles('package.json') != ''
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
+
+      - name: Typecheck
+        if: hashFiles('tsconfig.json') != ''
+        run: npx tsc --noEmit
+
+      - name: Build
+        if: hashFiles('package.json') != ''
+        run: |
+          if node -e "const s=(require('./package.json').scripts||{}); process.exit(s.build ? 0 : 1)"; then
+            npm run build
+          fi
+
+      - name: Test
+        if: hashFiles('package.json') != ''
+        run: |
+          if node -e "const s=(require('./package.json').scripts||{}); process.exit(s.test && !s.test.includes('no test specified') ? 0 : 1)"; then
+            npm test
+          fi
