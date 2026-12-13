@@ -25,9 +25,6 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Run harness audit
-        run: node tools/verify-all.mjs
-
       - name: Install dependencies
         if: hashFiles('package.json') != ''
         run: |
@@ -36,6 +33,9 @@ jobs:
           else
             npm install
           fi
+
+      - name: Run harness audit
+        run: node tools/verify-all.mjs
 
       - name: Typecheck
         if: hashFiles('tsconfig.json') != ''
