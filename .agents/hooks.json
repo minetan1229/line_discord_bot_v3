@@ -1,0 +1,39 @@
+{
+  "harness-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "write_file|edit_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node -e \"const fs=require('fs'),p=require('path'),u=require('url');const f=p.resolve(fs.existsSync('tools/guard-pre-tool.mjs')?'tools/guard-pre-tool.mjs':'../tools/guard-pre-tool.mjs');process.argv=[process.argv[0],f,'--hook'];import(u.pathToFileURL(f).href);\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "write_file|edit_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node -e \"const fs=require('fs'),p=require('path'),u=require('url');const f=p.resolve(fs.existsSync('tools/audit-post-edit.mjs')?'tools/audit-post-edit.mjs':'../tools/audit-post-edit.mjs');process.argv=[process.argv[0],f,'--hook'];import(u.pathToFileURL(f).href);\"",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node -e \"const fs=require('fs'),p=require('path'),u=require('url');const f=p.resolve(fs.existsSync('tools/check-stop.mjs')?'tools/check-stop.mjs':'../tools/check-stop.mjs');process.argv=[process.argv[0],f,'--hook'];import(u.pathToFileURL(f).href);\"",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}
