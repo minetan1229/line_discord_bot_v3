@@ -1,8 +1,8 @@
 /.env
-.agents/
-/agents.md
-tools/
-reference/
+#.agents/
+#/agents.md
+#tools/
+#reference/
 node_modules/
 dist/
 data/
