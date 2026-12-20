@@ -23,7 +23,7 @@
   },
   "devDependencies": {
     "@types/better-sqlite3": "latest",
-    "@types/node": "^22.0.0",
+    "@types/node": "^26.6.12",
     "@types/qrcode": "latest",
     "tsx": "latest",
     "typescript": "^5.0.0",
